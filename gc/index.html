@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Green Corridor – Ambulance Signal Control</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1ee;--surface:#fff;--ink:#17232b;--muted:#5d6b73;--line:#d3dad6;--red:#d6342c;--green:#1f9d63;--amber:#d99a0b;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#10181d;--surface:#18232a;--ink:#e8eeea;--muted:#9aa9b1;--line:#2b3a43}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#10181d;--surface:#18232a;--ink:#e8eeea;--muted:#9aa9b1;--line:#2b3a43}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:1060px;margin:0 auto;padding:24px 16px 40px}
+h1{font:700 clamp(28px,5vw,44px)/1.05 "Bricolage Grotesque",system-ui,sans-serif;margin:0 0 8px;letter-spacing:-.02em}
+p.lead{margin:0 0 20px;max-width:62ch;color:var(--muted)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px}
+canvas{width:100%;height:auto;display:block;border-radius:6px}
+canvas.touch-lock{touch-action:none}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0}
+button,select{font:500 15px "IBM Plex Sans",sans-serif;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:10px 14px;border-radius:8px;cursor:pointer}
+button.go{background:var(--red);border-color:var(--red);color:#fff}
+button.on{background:var(--ink);border-color:var(--ink);color:var(--surface)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+label{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:14px}
+.sw{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.sw button{border:0;border-radius:0}
+.sw button.on{background:var(--green);color:#fff}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stat b{display:block;font:700 28px "Bricolage Grotesque",sans-serif}
+.stat span{font-size:13px;color:var(--muted)}
+h2{font:700 18px "Bricolage Grotesque",sans-serif;margin:0 0 10px}
+#log{height:170px;overflow:auto;margin:0;padding:0;list-style:none;font-size:14px}
+#log li{padding:4px 0;border-bottom:1px solid var(--line)}
+#log time{color:var(--muted);margin-right:8px}
+.cmp td,.cmp th{padding:6px 8px;text-align:left;font-size:14px}
+.cmp{border-collapse:collapse;width:100%}.cmp tr{border-bottom:1px solid var(--line)}
+.how{color:var(--muted);font-size:14px;margin:10px 0 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Green corridor for ambulances</h1>
+<p class="lead">As an ambulance passes one signal, the next signal ahead turns green before it arrives. Signals behind it return to normal. Dispatch an ambulance and compare the trip with the corridor on and off.</p>
+
+<div class="panel">
+<canvas id="c" width="1000" height="440" role="img" aria-label="Simulation of an ambulance driving through five four-way intersections"></canvas>
+<div class="bar">
+<button class="go" id="dispatch">Dispatch ambulance</button>
+<button id="reset">Reset</button>
+<div class="sw" role="group" aria-label="Green corridor">
+<button id="on" class="on" aria-pressed="true">Corridor on</button>
+<button id="off" aria-pressed="false">Corridor off</button>
+</div>
+<button id="moveHosp" aria-pressed="false">Move hospital</button>
+<label>Hospital <select id="hospPreset" aria-label="Hospital location">
+<option value="main:1000">End of corridor (1000 m)</option>
+<option value="main:840">After S4 (840 m)</option>
+<option value="main:650">After S3 (650 m)</option>
+<option value="main:450">After S2 (450 m)</option>
+<option value="main:250">After S1 (250 m)</option>
+<option value="main:90">Before S1 (90 m)</option>
+<option value="north:0:85">S1 North</option>
+<option value="south:0:345">S1 South</option>
+<option value="north:1:85">S2 North</option>
+<option value="south:1:345">S2 South</option>
+<option value="north:2:85">S3 North</option>
+<option value="south:2:345">S3 South</option>
+<option value="north:3:85">S4 North</option>
+<option value="south:3:345">S4 South</option>
+<option value="north:4:85">S5 North</option>
+<option value="south:4:345">S5 South</option>
+</select></label>
+<label>Speed <input type="range" id="spd" min="1" max="5" value="2"> <span id="spdv">2x</span></label>
+</div>
+<p class="how">Each signal watches for the ambulance within <b>300 m</b> ahead. It turns the ambulance's road green and the crossing road red, holds that while the ambulance crosses, then hands control back to its normal timer. Drag the hospital on the map, click <b>Move hospital</b>, or choose a location to move it from one place to another.</p>
+</div>
+
+<div class="grid" style="margin-top:14px">
+<div class="panel">
+<h2>This trip</h2>
+<div class="stats">
+<div class="stat"><b id="sT">0.0s</b><span>Travel time</span></div>
+<div class="stat"><b id="sS">0</b><span>Red-light stops</span></div>
+<div class="stat"><b id="sC">0 / 5</b><span>Signals crossed</span></div>
+</div>
+<h2 style="margin-top:16px">Last runs</h2>
+<table class="cmp"><tr><th>Mode</th><th>Time</th><th>Stops</th></tr>
+<tr><td>Corridor on</td><td id="rOnT">–</td><td id="rOnS">–</td></tr>
+<tr><td>Corridor off</td><td id="rOffT">–</td><td id="rOffS">–</td></tr></table>
+</div>
+<div class="panel">
+<h2>Signal log</h2>
+<ul id="log" aria-live="polite"><li>Press “Dispatch ambulance” to start.</li></ul>
+</div>
+</div>
+</main>
+<script>
+(function(){
+var cv=document.getElementById('c'),g=cv.getContext('2d'),W=1000,H=440,ROAD=1000,PAD=40,PX_M=(W-2*PAD)/ROAD;
+var sx=[150,350,550,750,930],CYC=20,GRN=8,AMB=2,RANGE=300;
+var mainSegs=[[60,105],[195,305],[395,505],[595,705],[795,885],[975,1000]];
+var corridor=true,speedMul=2,t=0,amb=null,cars=[],spawn=0,lastRun={on:null,off:null};
+var xcars=[];
+var hosp={branch:'main',x:ROAD,sigIndex:4,y:188};
+var placingHosp=false,draggingHosp=false,hoverHosp=false,dragCand=null;
+var sig=sx.map(function(x,i){return{x:x,off:(i*7)%CYC,ov:false,rel:-99,xt:Math.random()*3}});
+var $=function(i){return document.getElementById(i)};
+function px(m){return PAD+m*PX_M}
+function mxToM(x){return (x-PAD)/PX_M}
+function routeSignalCount(){
+ if(hosp.branch==='main')return sig.filter(function(s){return s.x<hosp.x}).length;
+ return hosp.sigIndex+1;
+}
+function hospLabel(h){
+ if(h.branch==='main'){
+  if(h.x>=995)return 'End of corridor (1000 m)';
+  var before=sig.filter(function(s){return s.x<h.x}).length;
+  if(before===0)return 'Before S1 ('+Math.round(h.x)+' m)';
+  return 'After S'+before+' ('+Math.round(h.x)+' m)';
+ }
+ return 'S'+(h.sigIndex+1)+' '+(h.branch==='north'?'North':'South');
+}
+function isRouteSig(s){
+ return hosp.branch==='main'?s.x<hosp.x:s.i<=hosp.sigIndex;
+}
+function turnXM(sigIndex,branch){
+ return sig[sigIndex].x+(branch==='north'?12:-12)/PX_M;
+}
+function hospBadgeRect(h){
+ if(h.branch==='main'){
+  if(h.x>=975)return{x:px(h.x)+6,y:174,w:28,h:28,ax:px(h.x),ay:193};
+  return{x:px(h.x)-14,y:114,w:28,h:28,ax:px(h.x),ay:193};
+ }
+ var cx=px(sig[h.sigIndex].x);
+ if(h.branch==='north')return{x:cx+36,y:h.y-14,w:28,h:28,ax:cx+12,ay:h.y};
+ return{x:cx-64,y:h.y-14,w:28,h:28,ax:cx-12,ay:h.y};
+}
+function snapHospital(cx,cy){
+ var best=null,bestD=1e18;
+ var mRaw=mxToM(cx);
+ mainSegs.forEach(function(seg){
+  var m=Math.max(seg[0],Math.min(seg[1],mRaw));
+  var x=px(m),y=188;
+  var d=(cx-x)*(cx-x)+(cy-y)*(cy-y);
+  if(d<bestD){bestD=d;best={branch:'main',x:Math.round(m),sigIndex:0,y:188}}
+ });
+ sig.forEach(function(s,i){
+  var x=px(s.x);
+  var ny=Math.max(44,Math.min(136,cy));
+  var nd=(cx-x)*(cx-x)+(cy-ny)*(cy-ny);
+  if(nd<bestD){bestD=nd;best={branch:'north',x:s.x,sigIndex:i,y:Math.round(ny)}}
+  var sy=Math.max(294,Math.min(406,cy));
+  var sd=(cx-x)*(cx-x)+(cy-sy)*(cy-sy);
+  if(sd<bestD){bestD=sd;best={branch:'south',x:s.x,sigIndex:i,y:Math.round(sy)}}
+ });
+ return best;
+}
+function clearLastRuns(){lastRun={on:null,off:null};$('rOnT').textContent='–';$('rOnS').textContent='–';$('rOffT').textContent='–';$('rOffS').textContent='–'}
+function syncPresetSelect(){
+ var sel=$('hospPreset'),val;
+ if(hosp.branch==='main')val='main:'+hosp.x;
+ else val=hosp.branch+':'+hosp.sigIndex+':'+hosp.y;
+ var custom=$('hospCustomOpt');
+ var matched=false;
+ for(var i=0;i<sel.options.length;i++){
+  if(sel.options[i]!==custom&&sel.options[i].value===val){matched=true;break}
+ }
+ if(matched){if(custom)custom.remove();sel.value=val;}
+ else{
+  if(!custom){custom=document.createElement('option');custom.id='hospCustomOpt';sel.appendChild(custom)}
+  custom.value=val;custom.textContent='Custom: '+hospLabel(hosp);sel.value=val;
+ }
+}
+function applyHospital(next){
+ if(!next)return;
+ var same=hosp.branch===next.branch&&(hosp.branch==='main'?hosp.x===next.x:hosp.sigIndex===next.sigIndex&&hosp.y===next.y);
+ if(same)return;
+ hosp={branch:next.branch,x:next.x,sigIndex:next.sigIndex,y:next.y};
+ clearLastRuns();
+ syncPresetSelect();
+ var lbl=hospLabel(hosp);
+ if(amb&&!amb.done){
+  var reachable=false;
+  if(amb.leg==='main'){
+   if(hosp.branch==='main')reachable=hosp.x>amb.x+8;
+   else reachable=turnXM(hosp.sigIndex,hosp.branch)>amb.x+4;
+  }else if(amb.leg===hosp.branch&&amb.turnSig===hosp.sigIndex){
+   reachable=hosp.branch==='north'?hosp.y<amb.y-6:hosp.y>amb.y+6;
+  }
+  if(reachable){
+   log('Hospital moved to <b>'+lbl+'</b> – ambulance rerouted');
+  }else{
+   reset();$('dispatch').disabled=false;
+   log('Hospital moved to <b>'+lbl+'</b> – press “Dispatch ambulance” to run');
+  }
+ }else{
+  if(amb&&amb.done){amb=null;stats()}
+  log('Hospital placed at <b>'+lbl+'</b>');
+ }
+ stats();
+}
+function state(s){
+ if(s.ov)return'G';
+ if(t-s.rel<1.5)return'A';
+ var p=(t+s.off)%CYC;return p<GRN?'G':p<GRN+AMB?'A':'R';
+}
+function cstate(s){var m=state(s);if(s.ov||m!=='R')return'R';var p=(t+s.off)%CYC;return p<12?'R':p<18?'G':'A'}
+function log(m){var li=document.createElement('li');li.innerHTML='<time>'+t.toFixed(1)+'s</time>'+m;var l=$('log');if(l.firstChild&&l.firstChild.textContent.indexOf('Press')===0)l.innerHTML='';l.insertBefore(li,l.firstChild)}
+function stopFor(v){ // returns max x the vehicle can reach this step
+ var lim=1e9;
+ sig.forEach(function(s){
+  if(v===amb&&!isRouteSig(s))return;
+  var d=s.x-v.x,st=state(s),go=st==='G'||(st==='A'&&v.v*v.v/28>d-34);
+  if(d>=33&&d<90&&!go&&!v.passed[s.i])lim=Math.min(lim,s.x-34);
+ });
+ return lim;
+}
+sig.forEach(function(s,i){s.i=i});
+function newCar(){cars.push({x:-20,v:0,max:11+Math.random()*3,passed:{},len:14,lane:1})}
+function newAmb(){amb={x:-20,y:193,leg:'main',turnSig:-1,v:0,max:24,passed:{},len:20,lane:0,stops:0,stopped:false,start:t,done:false,lastRed:-1}}
+function reset(full){t=0;amb=null;cars=[];xcars=[];spawn=0;sig.forEach(function(s){s.ov=false;s.rel=-99});$('log').innerHTML='<li>Press “Dispatch ambulance” to start.</li>';stats()}
+function stats(){
+ $('sT').textContent=(amb?((amb.done?amb.end:t)-amb.start):0).toFixed(1)+'s';
+ $('sS').textContent=amb?amb.stops:0;
+ $('sC').textContent=(amb?Object.keys(amb.passed).length:0)+' / '+routeSignalCount();
+}
+function finishAmb(){
+ amb.done=true;amb.end=t;var key=corridor?'on':'off';
+ var tt=(amb.end-amb.start).toFixed(1)+'s';$(key==='on'?'rOnT':'rOffT').textContent=tt;$(key==='on'?'rOnS':'rOffS').textContent=amb.stops;
+ log('Ambulance reached the hospital in <b>'+tt+'</b>');$('dispatch').disabled=false;
+ stats();
+}
+function step(dt){
+ t+=dt;
+ // corridor logic
+ sig.forEach(function(s){
+  var was=s.ov;
+  if(corridor&&amb&&!amb.done){
+   var active=false,d=0;
+   if(amb.leg==='main'){
+    var maxSig=hosp.branch==='main'?(s.x<hosp.x):(s.i<=hosp.sigIndex);
+    var waitTurn=(hosp.branch!=='main'&&s.i===hosp.sigIndex);
+    d=s.x-amb.x;
+    if(maxSig&&d<=RANGE&&d>-25&&(!amb.passed[s.i]||waitTurn))active=true;
+   }else if(s.i===amb.turnSig){
+    if(amb.leg==='north'?amb.y>164:amb.y<266)active=true;
+   }
+   s.ov=active;
+   if(s.ov&&!was)log('Ambulance '+Math.max(0,Math.round(d))+' m away – <b>Signal '+(s.i+1)+'</b>: ambulance road green, crossing road red');
+   if(!s.ov&&was){s.rel=t;log('Ambulance cleared <b>Signal '+(s.i+1)+'</b> – normal timer resumes')}
+  } else if(was){s.ov=false;s.rel=t}
+ });
+ spawn-=dt;if(spawn<=0){newCar();spawn=2+Math.random()*3}
+ sig.forEach(function(s){s.xt-=dt;if(s.xt<=0){var d=Math.random()<.5?1:-1;xcars.push({s:s.i,dir:d,u:d>0?-20:-(H+20),v:0,max:45+Math.random()*12,len:14});s.xt=3+Math.random()*4}});
+ xcars.forEach(function(c){
+  var s=sig[c.s],lim=1e9,sl=c.dir>0?162:-268,cs=cstate(s);
+  if(c.u<sl-.5&&(cs==='R'||(cs==='A'&&c.u+c.v*c.v/140<=sl)))lim=sl;
+  xcars.forEach(function(o){if(o!==c&&o.s===c.s&&o.dir===c.dir&&o.u>c.u)lim=Math.min(lim,o.u-o.len-6)});
+  if(amb&&!amb.done&&amb.leg!=='main'&&amb.turnSig===c.s&&(amb.leg==='south')===(c.dir>0)){
+   var ambU=c.dir>0?amb.y:-amb.y;
+   if(ambU>c.u)lim=Math.min(lim,ambU-24);
+  }
+  var room=lim-c.u,tg=room<c.v*c.v/80+4?0:c.max;
+  c.v+=(tg>c.v?30:-70)*dt;c.v=Math.max(0,Math.min(c.v,c.max));
+  c.u=Math.min(c.u+c.v*dt,Math.max(c.u,lim));
+ });
+ xcars=xcars.filter(function(c){return c.dir>0?c.u<H+40:c.u<40});
+ var all=cars.slice();
+ if(amb&&!amb.done&&amb.leg==='main')all.push(amb);
+ all.forEach(function(v){
+  var lim=stopFor(v);
+  // keep gap to car ahead in same lane
+  all.forEach(function(o){if(o!==v&&o.lane===v.lane&&o.x>v.x)lim=Math.min(lim,o.x-o.len-6)});
+  var target=v.max;
+  var room=lim-v.x;
+  if(room<v.v*v.v/6+4)target=0;
+  v.v+=(target>v.v?6:-14)*dt;if(v.v<0)v.v=0;if(v.v>v.max)v.v=v.max;
+  var nx=v.x+v.v*dt;if(nx>lim)nx=Math.max(v.x,lim);
+  v.x=nx;
+  sig.forEach(function(s){if(v.x>s.x+2&&!v.passed[s.i]){v.passed[s.i]=1;if(v===amb)stats()}});
+  if(v===amb){
+   var wait=v.v<0.3&&room<12&&room>-1;
+   if(wait&&!v.stopped){v.stopped=true;v.stops++;log('Ambulance stopped at red <b>Signal '+((sig.filter(function(s){var d=s.x-v.x;return d>30&&d<50})[0]||{i:-1}).i+1)+'</b>')}
+   if(v.v>1)v.stopped=false;
+  }
+ });
+ cars=cars.filter(function(c){return c.x<ROAD+60});
+ if(amb&&!amb.done){
+  if(amb.leg==='main'){
+   if(hosp.branch==='main'){
+    if(amb.x>=hosp.x){amb.x=hosp.x;finishAmb()}
+   }else{
+    var turnX=turnXM(hosp.sigIndex,hosp.branch);
+    if(amb.x>=turnX){
+     amb.x=turnX;amb.y=193;amb.leg=hosp.branch;amb.turnSig=hosp.sigIndex;
+     amb.passed[hosp.sigIndex]=1;stats();
+     log('Ambulance turned '+hosp.branch+' at <b>Signal '+(hosp.sigIndex+1)+'</b>');
+    }
+   }
+  }else{
+   var isN=amb.leg==='north';
+   var prog=isN?(193-amb.y):(amb.y-193);
+   var targetProg=isN?(193-hosp.y):(hosp.y-193);
+   var limProg=1e9;
+   xcars.forEach(function(c){
+    if(c.s===amb.turnSig&&(isN?c.dir<0:c.dir>0)){
+     var cy=c.dir>0?c.u:-c.u;
+     var cProg=isN?(193-cy):(cy-193);
+     if(cProg>prog)limProg=Math.min(limProg,cProg-c.len*0.7-24);
+    }
+   });
+   var roomM=(limProg-prog)/PX_M;
+   var tgt=roomM<amb.v*amb.v/6+4?0:amb.max;
+   amb.v+=(tgt>amb.v?6:-14)*dt;if(amb.v<0)amb.v=0;if(amb.v>amb.max)amb.v=amb.max;
+   var nProg=prog+amb.v*PX_M*dt;if(nProg>limProg)nProg=Math.max(prog,limProg);
+   amb.y=isN?(193-nProg):(193+nProg);
+   if(nProg>=targetProg){amb.y=hosp.y;finishAmb()}
+  }
+ }
+ if(amb&&!amb.done)stats();
+}
+function head(x,y,st){g.fillStyle='#10181d';g.beginPath();g.roundRect(x-19,y-8,38,16,6);g.fill();
+ lamp(x-11,y,'#ff4a3f',st==='R');lamp(x,y,'#ffb81c',st==='A');lamp(x+11,y,'#2fe08c',st==='G')}
+function lamp(x,y,c,on){g.beginPath();g.arc(x,y,4.5,0,7);g.fillStyle=on?c:'#2b363d';g.fill();
+ if(on){g.shadowColor=c;g.shadowBlur=12;g.fill();g.shadowBlur=0}}
+function drawHospital(h,ghost){
+ var r=hospBadgeRect(h);
+ g.save();
+ if(ghost)g.globalAlpha=.55;
+ // arrival line on the target lane
+ g.strokeStyle='rgba(214,52,44,.75)';g.lineWidth=2.5;g.setLineDash([4,4]);g.beginPath();
+ if(h.branch==='main'){g.moveTo(r.ax,172);g.lineTo(r.ax,213)}
+ else if(h.branch==='north'){var cx=px(sig[h.sigIndex].x);g.moveTo(cx+2,h.y);g.lineTo(cx+28,h.y)}
+ else{var cx=px(sig[h.sigIndex].x);g.moveTo(cx-28,h.y);g.lineTo(cx-2,h.y)}
+ g.stroke();g.setLineDash([]);
+ // connector bay
+ if(h.branch!=='main'||h.x<975){
+  g.strokeStyle='rgba(214,52,44,.4)';g.lineWidth=2;g.beginPath();
+  g.moveTo(r.x+r.w/2,r.y+r.h/2);g.lineTo(r.ax,r.ay);g.stroke();
+ }
+ // building badge
+ if(!ghost&&(hoverHosp||draggingHosp)){g.shadowColor='rgba(214,52,44,.55)';g.shadowBlur=12}
+ g.fillStyle='#d6342c';g.beginPath();g.roundRect(r.x,r.y,r.w,r.h,6);g.fill();
+ g.shadowBlur=0;
+ g.strokeStyle='#fff';g.lineWidth=2;g.stroke();
+ g.fillStyle='#fff';
+ g.fillRect(r.x+r.w/2-2.5,r.y+5,5,r.h-10);
+ g.fillRect(r.x+5,r.y+r.h/2-2.5,r.w-10,5);
+ if(!ghost){
+  var onAsphalt=h.branch==='main'&&h.x>=975;
+  g.fillStyle=onAsphalt?'#fff':getComputedStyle(document.body).color;
+  g.font='700 11px "IBM Plex Sans",sans-serif';g.textAlign='center';
+  var ly=h.branch==='main'&&h.x<975?r.y-6:r.y+r.h+13;
+  g.fillText('HOSPITAL',r.x+r.w/2,ly);
+ }
+ g.restore();
+}
+function draw(){
+ g.clearRect(0,0,W,H);
+ g.fillStyle='#26323a';g.fillRect(0,170,W,90);
+ sig.forEach(function(s){g.fillRect(px(s.x)-30,0,60,H)});
+ g.strokeStyle='#8a979e';g.lineWidth=2;g.setLineDash([16,14]);g.beginPath();
+ var p0=0;sig.forEach(function(s){var x=px(s.x);g.moveTo(p0,215);g.lineTo(x-30,215);p0=x+30;g.moveTo(x,0);g.lineTo(x,170);g.moveTo(x,260);g.lineTo(x,H)});
+ g.moveTo(p0,215);g.lineTo(W,215);g.stroke();g.setLineDash([]);
+ // placement zones highlight while moving hospital
+ if(placingHosp||draggingHosp){
+  g.save();
+  g.fillStyle='rgba(214,52,44,.14)';g.strokeStyle='rgba(214,52,44,.55)';g.lineWidth=1.5;g.setLineDash([5,4]);
+  mainSegs.forEach(function(seg){var x1=px(seg[0]),x2=px(seg[1]);g.fillRect(x1,172,x2-x1,41);g.strokeRect(x1,172,x2-x1,41)});
+  sig.forEach(function(s){var x=px(s.x);
+   g.fillRect(x+1,40,27,100);g.strokeRect(x+1,40,27,100);
+   g.fillRect(x-28,290,27,120);g.strokeRect(x-28,290,27,120);
+  });
+  g.restore();
+ }
+ // detection zone
+ if(corridor&&amb&&!amb.done&&amb.leg==='main'){
+  var endX=hosp.branch==='main'?hosp.x:sig[hosp.sigIndex].x;
+  var a=px(Math.max(0,amb.x)),b=px(Math.min(endX,amb.x+RANGE));
+  if(b>a){g.fillStyle='rgba(31,157,99,.16)';g.fillRect(a,170,b-a,90)}
+ }
+ // signals
+ sig.forEach(function(s){
+  var st=state(s),x=px(s.x);
+  var cs=cstate(s);
+  head(x-50,160,st);head(x+50,270,st);head(x+50,160,cs);head(x-50,270,cs);
+  g.fillStyle=getComputedStyle(document.body).color;g.font='500 14px "IBM Plex Sans",sans-serif';g.textAlign='center';
+  g.fillText('S'+(s.i+1),x,24);
+  if(s.ov){g.fillStyle='#2fe08c';g.fillText('corridor',x,H-8)}
+  g.strokeStyle='#e8eeea';g.lineWidth=3;g.beginPath();g.moveTo(x-32,170);g.lineTo(x-32,260);g.moveTo(x-30,166);g.lineTo(x,166);g.moveTo(x,264);g.lineTo(x+30,264);g.stroke();
+ });
+ // cars
+ cars.forEach(function(c){var x=px(c.x);g.fillStyle='#6f8fa3';g.beginPath();g.roundRect(x-c.len*.7,236,c.len*1.4,14,3);g.fill()});
+ xcars.forEach(function(c){var x=px(sig[c.s].x)+(c.dir>0?-18:6),y=c.dir>0?c.u:-c.u;g.fillStyle='#8fa37a';g.beginPath();g.roundRect(x,y-c.len*.7,12,c.len*1.4,3);g.fill()});
+ if(amb){
+  var ax=px(amb.x),ay=amb.leg==='main'?193:amb.y;
+  var ang=amb.leg==='north'?-Math.PI/2:amb.leg==='south'?Math.PI/2:0;
+  g.save();g.translate(ax,ay);g.rotate(ang);
+  g.fillStyle='#fff';g.beginPath();g.roundRect(-18,-9,36,18,3);g.fill();
+  g.fillStyle='#d6342c';g.fillRect(-4,-6,8,12);g.fillRect(-7,-3,14,6);g.fillStyle='#fff';g.fillRect(-2,-4,4,8);g.fillRect(-5,-1,10,2);
+  var f=Math.floor(t*6)%2;g.fillStyle=f?'#ff3b30':'#2e7bff';g.fillRect(-4,-13,8,4);
+  g.fillStyle='rgba(255,59,48,.18)';if(f){g.beginPath();g.arc(0,-9,26,0,7);g.fill()}
+  g.restore();
+ }
+ // hospital
+ drawHospital(hosp,false);
+ if((draggingHosp||placingHosp)&&dragCand)drawHospital(dragCand,true);
+}
+var last=0;
+function loop(ts){
+ var dt=Math.min(.05,(ts-last)/1000||0);last=ts;
+ if(!document.hidden){var n=speedMul;for(var i=0;i<n;i++)step(dt)}
+ draw();requestAnimationFrame(loop);
+}
+function setMode(on){corridor=on;$('on').classList.toggle('on',on);$('off').classList.toggle('on',!on);
+ $('on').setAttribute('aria-pressed',on);$('off').setAttribute('aria-pressed',!on)}
+function setPlaceMode(on){
+ placingHosp=on;dragCand=null;
+ $('moveHosp').classList.toggle('on',on);
+ $('moveHosp').setAttribute('aria-pressed',on);
+ cv.classList.toggle('touch-lock',on||draggingHosp);
+ cv.style.cursor=on?'crosshair':(hoverHosp?'grab':'default');
+}
+function canvasPt(e){
+ var rect=cv.getBoundingClientRect();
+ return{x:(e.clientX-rect.left)*(W/rect.width),y:(e.clientY-rect.top)*(H/rect.height)};
+}
+function hitHospital(pt){
+ var r=hospBadgeRect(hosp);
+ return pt.x>=r.x-10&&pt.x<=r.x+r.w+10&&pt.y>=r.y-10&&pt.y<=r.y+r.h+16;
+}
+cv.addEventListener('pointerdown',function(e){
+ var pt=canvasPt(e);
+ if(placingHosp){
+  e.preventDefault();
+  applyHospital(snapHospital(pt.x,pt.y));
+  setPlaceMode(false);
+  return;
+ }
+ if(hitHospital(pt)){
+  e.preventDefault();
+  draggingHosp=true;dragCand=snapHospital(pt.x,pt.y);
+  cv.classList.add('touch-lock');
+  cv.setPointerCapture(e.pointerId);
+  cv.style.cursor='grabbing';
+ }
+});
+cv.addEventListener('pointermove',function(e){
+ var pt=canvasPt(e);
+ if(draggingHosp){
+  dragCand=snapHospital(pt.x,pt.y);
+  return;
+ }
+ if(placingHosp){
+  dragCand=snapHospital(pt.x,pt.y);
+  cv.style.cursor='crosshair';
+  return;
+ }
+ hoverHosp=hitHospital(pt);
+ cv.style.cursor=hoverHosp?'grab':'default';
+});
+cv.addEventListener('pointerup',function(e){
+ if(!draggingHosp)return;
+ var pt=canvasPt(e);
+ draggingHosp=false;dragCand=null;
+ cv.classList.toggle('touch-lock',placingHosp);
+ applyHospital(snapHospital(pt.x,pt.y));
+ hoverHosp=hitHospital(pt);
+ cv.style.cursor=hoverHosp?'grab':'default';
+});
+cv.addEventListener('pointercancel',function(){draggingHosp=false;dragCand=null;cv.classList.toggle('touch-lock',placingHosp);cv.style.cursor='default'});
+cv.addEventListener('pointerleave',function(){if(!draggingHosp){dragCand=null;hoverHosp=false;if(!placingHosp)cv.style.cursor='default'}});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&placingHosp)setPlaceMode(false)});
+$('moveHosp').onclick=function(){setPlaceMode(!placingHosp)};
+$('hospPreset').onchange=function(e){
+ var p=e.target.value.split(':');
+ if(p[0]==='main')applyHospital({branch:'main',x:+p[1],sigIndex:0,y:188});
+ else applyHospital({branch:p[0],x:sig[+p[1]].x,sigIndex:+p[1],y:+p[2]});
+ setPlaceMode(false);
+};
+$('dispatch').onclick=function(){setPlaceMode(false);reset();newAmb();$('dispatch').disabled=true;log('Ambulance dispatched – corridor '+(corridor?'on':'off')+' (to '+hospLabel(hosp)+')')};
+$('reset').onclick=function(){reset();$('dispatch').disabled=false};
+$('on').onclick=function(){setMode(true)};$('off').onclick=function(){setMode(false)};
+$('spd').oninput=function(e){speedMul=+e.target.value;$('spdv').textContent=speedMul+'x'};
+syncPresetSelect();stats();
+for(var k=0;k<8;k++)step(.5); // warm up traffic
+t=0;cars.forEach(function(c){c.passed={}});
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
